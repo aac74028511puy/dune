@@ -10,6 +10,9 @@
  * 无参数启动进入交互式解释器（REPL）；也可以：
  *     ./dune run 示例/01-问候.dune
  *     ./dune eval '说 2 加 3 乘 4'
+ *
+ * 1.1 起支持多国语言关键字包（中文 / English / Español / Français /
+ * Deutsch / 日本語 / Русский），以及十六进制颜色字面量与 “载入” 语句。
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -28,7 +31,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
+
+#ifdef DUNE_WITH_UI
+#include "dune-ui.h"
+#endif
+
+#include "dune-langpacks.h"
 
 /* ------------------------------------------------------------------ */
 /* 基础工具                                                            */
@@ -226,8 +236,17 @@ static bool is_han(int cp) {
 }
 
 static bool is_word_start_cp(int cp) {
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp == '_' ||
-           is_han(cp);
+    if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp == '_' ||
+        is_han(cp))
+        return true;
+    /* 让带有变音符号的拉丁字母、希腊字母、西里尔字母、日文假名与
+     * 韩文音节也能作为词的一部分，否则法语、俄语、日语包无法书写。 */
+    if (cp >= 0x00C0 && cp <= 0x02AF && cp != 0x00D7 && cp != 0x00F7)
+        return true;
+    if (cp >= 0x0370 && cp <= 0x052F) return true;
+    if (cp >= 0x3040 && cp <= 0x30FF) return true;
+    if (cp >= 0xAC00 && cp <= 0xD7AF) return true;
+    return false;
 }
 
 static bool is_word_continue_cp(int cp) {
@@ -707,7 +726,9 @@ typedef enum {
     S_FOREACH,
     S_WHILE,
     S_STOP,
-    S_GIVE
+    S_GIVE,
+    S_LOAD,
+    S_EXPR
 } StmtKind;
 
 typedef struct {
@@ -930,6 +951,35 @@ static void lex_line(const char *line, size_t len, int line_no, TokVec *out,
             i = j;
             continue;
         }
+        if (cp == '0' && i + 2 < len && (line[i + 1] == 'x' || line[i + 1] == 'X') &&
+            isxdigit((unsigned char)line[i + 2])) {
+            size_t start = i;
+            i += 2;
+            unsigned long long v = 0;
+            int digits = 0;
+            while (i < len && isxdigit((unsigned char)line[i])) {
+                unsigned long long d =
+                    (unsigned long long)(isdigit((unsigned char)line[i])
+                                             ? line[i] - '0'
+                                             : tolower((unsigned char)line[i]) -
+                                                   'a' + 10);
+                /* 2^53 是双精度能精确表示的最大连续整数；超过就报错，
+                 * 不能让 0x20000000000001 被静默舍入成 2^53。 */
+                if (v > (9007199254740992ULL - d) / 16ULL)
+                    fail_at(err, line_no, "十六进制字面量过大");
+                v = v * 16ULL + d;
+                digits++;
+                i++;
+            }
+            if (digits == 0) {
+                fail_at(err, line_no, "十六进制字面量缺少数字");
+            }
+            (void)start;
+            Token t = tok_simple(T_NUM, line_no);
+            t.num = (double)v;
+            tok_push(out, t);
+            continue;
+        }
         if (cp >= '0' && cp <= '9') {
             size_t start = i;
             while (i < len && line[i] >= '0' && line[i] <= '9') i++;
@@ -1118,7 +1168,7 @@ static TokVec *lex(const char *source, size_t source_len, ErrCtx *err) {
 static const char *const RESERVED[] = {
     "说",   "设",   "为",     "定义", "接收", "给出", "如果", "否则",
     "重复", "次",   "作为",   "遍历", "每个", "于",   "当",   "停止",
-    "且",   "或",   "非",     "是",   "不是", "大于", "小于", "至少",
+    "载入", "且",   "或",     "非",   "是",   "不是", "大于", "小于", "至少",
     "至多", "加",   "减",     "乘",   "除以", "取余", "项",   "之",
     "值",   "长度", "键",     "真",   "假",   "空",
 };
@@ -1129,6 +1179,199 @@ static bool is_reserved(const char *word) {
         if (strcmp(RESERVED[i], word) == 0) return true;
     }
     return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* 多国语言关键字包                                                    */
+/* ------------------------------------------------------------------ */
+
+
+static int lower_cp(int cp) {
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    if (cp >= 0x00C0 && cp <= 0x00DE && cp != 0x00D7) return cp + 32;
+    if (cp >= 0x0400 && cp <= 0x040F) return cp + 80;
+    if (cp >= 0x0410 && cp <= 0x042F) return cp + 32;
+    if (cp >= 0x0391 && cp <= 0x03A9 && cp != 0x03A2) return cp + 32;
+    return cp;
+}
+
+static bool cstr_equal_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        int ca = 0, cb = 0;
+        int wa = utf8_decode((const unsigned char *)a, &ca);
+        int wb = utf8_decode((const unsigned char *)b, &cb);
+        if (wa < 0) wa = 1;
+        if (wb < 0) wb = 1;
+        if (lower_cp(ca) != lower_cp(cb)) return false;
+        a += wa;
+        b += wb;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static const DuneLangPack *lang_pack_by_name(const char *name) {
+    static const char *const extra[][2] = {
+        {"zh", "中文"},      {"zh", "汉语"},      {"zh", "chinese"},
+        {"zh", "中国語"},    {"en", "英语"},      {"en", "英文"},
+        {"en", "english"},   {"es", "西班牙语"},  {"es", "espanol"},
+        {"es", "español"},   {"es", "spanish"},  {"fr", "法语"},
+        {"fr", "francais"},  {"fr", "français"}, {"fr", "french"},
+        {"de", "德语"},      {"de", "deutsch"},  {"de", "german"},
+        {"ja", "日语"},      {"ja", "日本語"},    {"ja", "japanese"},
+        {"ru", "俄语"},      {"ru", "русский"},  {"ru", "russian"},
+    };
+    for (int i = 0; i < kLangPackCount; i++) {
+        if (cstr_equal_ci(kLangPacks[i].code, name) ||
+            cstr_equal_ci(kLangPacks[i].name, name) ||
+            cstr_equal_ci(kLangPacks[i].native_name, name))
+            return &kLangPacks[i];
+    }
+    for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); i++) {
+        if (cstr_equal_ci(name, extra[i][0]) ||
+            cstr_equal_ci(name, extra[i][1])) {
+            for (int k = 0; k < kLangPackCount; k++)
+                if (cstr_equal_ci(kLangPacks[k].code, extra[i][0]))
+                    return &kLangPacks[k];
+        }
+    }
+    return NULL;
+}
+
+/* 在文件开头寻找 “语言 English” / “language English” 指令。
+ * 找到后把该行内容替换成空格，保持行号不变。 */
+static const DuneLangPack *detect_language(const char *source, size_t len,
+                                           char **out_copy, size_t *out_len,
+                                           bool *had_directive,
+                                           int *directive_line) {
+    *out_copy = NULL;
+    *out_len = len;
+    *had_directive = false;
+    if (directive_line) *directive_line = 0;
+    const char *keywords[] = {"语言", "language", "lang", "言語",
+                              "idioma", "langue", "sprache", "язык"};
+    size_t pos = 0;
+    int line_no = 0;
+    while (pos < len && line_no < 40) {
+        const char *nl = (const char *)memchr(source + pos, '\n', len - pos);
+        size_t line_len = nl ? (size_t)(nl - (source + pos)) : len - pos;
+        line_no++;
+        size_t i = 0;
+        while (i < line_len && (source[pos + i] == ' ' || source[pos + i] == '\t'))
+            i++;
+        const char *line = source + pos + i;
+        size_t rest = line_len - i;
+        int matched = -1;
+        for (size_t k = 0; k < sizeof(keywords) / sizeof(keywords[0]); k++) {
+            size_t kl = strlen(keywords[k]);
+            if (rest > kl && memcmp(line, keywords[k], kl) == 0 &&
+                (line[kl] == ' ' || line[kl] == '\t')) {
+                matched = (int)k;
+                break;
+            }
+        }
+        if (matched >= 0) {
+            size_t kl = strlen(keywords[matched]);
+            size_t j = kl;
+            while (j < rest && (line[j] == ' ' || line[j] == '\t')) j++;
+            size_t ns = j;
+            while (j < rest && line[j] != ' ' && line[j] != '\t' &&
+                   !(line[j] == '-' && j + 1 < rest && line[j + 1] == '-'))
+                j++;
+            if (j > ns) {
+                char name[64];
+                size_t nn = j - ns;
+                if (nn >= sizeof(name)) nn = sizeof(name) - 1;
+                memcpy(name, line + ns, nn);
+                name[nn] = '\0';
+                const DuneLangPack *pack = lang_pack_by_name(name);
+                *had_directive = true;
+                if (directive_line) *directive_line = line_no;
+                char *copy = xmalloc(len + 1);
+                memcpy(copy, source, len);
+                copy[len] = '\0';
+                size_t blank_start = pos + i;
+                size_t blank_end = pos + line_len;
+                for (size_t b = blank_start; b < blank_end; b++) copy[b] = ' ';
+                *out_copy = copy;
+                *out_len = len;
+                return pack;
+            }
+        }
+        if (!nl) break;
+        pos = (size_t)(nl - source) + 1;
+    }
+    return &kLangPacks[0];
+}
+
+/* 把表面词序列原地替换成规范关键字序列。 */
+static void localize_tokens(TokVec *tv, const DuneLangPack *pack) {
+    if (!pack || pack->count <= 0) return;
+    TokVec out;
+    memset(&out, 0, sizeof(out));
+    for (int i = 0; i < tv->len;) {
+        Token *t = &tv->items[i];
+        if (t->kind != T_WORD) {
+            tok_push(&out, *t);
+            i++;
+            continue;
+        }
+        const DuneLangAlias *best = NULL;
+        int best_words = 0;
+        for (int a = 0; a < pack->count; a++) {
+            const char *from = pack->aliases[a].from;
+            const char *sp = strchr(from, ' ');
+            int n = 1;
+            const char *p = from;
+            while ((p = strchr(p, ' ')) != NULL) {
+                n++;
+                p++;
+            }
+            (void)sp;
+            if (n > 3 || i + n > tv->len) continue;
+            bool ok = true;
+            const char *w = from;
+            for (int k = 0; k < n; k++) {
+                const char *we = strchr(w, ' ');
+                size_t wl = we ? (size_t)(we - w) : strlen(w);
+                Token *cand = &tv->items[i + k];
+                if (cand->kind != T_WORD || strlen(cand->text) != wl ||
+                    memcmp(cand->text, w, wl) != 0) {
+                    ok = false;
+                    break;
+                }
+                w = we ? we + 1 : w + wl;
+            }
+            if (ok && n > best_words) {
+                best = &pack->aliases[a];
+                best_words = n;
+            }
+        }
+        if (best) {
+            /* 规范词可能不止一个词，逐个展开。 */
+            const char *to = best->to;
+            while (*to) {
+                const char *sp = strchr(to, ' ');
+                size_t wl = sp ? (size_t)(sp - to) : strlen(to);
+                Token nt;
+                memset(&nt, 0, sizeof(nt));
+                nt.kind = T_WORD;
+                nt.line = t->line;
+                nt.text = xstrndup(to, wl);
+                tok_push(&out, nt);
+                if (!sp) break;
+                to = sp + 1;
+            }
+            for (int k = 0; k < best_words; k++) free(tv->items[i + k].text);
+            i += best_words;
+        } else {
+            tok_push(&out, *t);
+            i++;
+        }
+    }
+    free(tv->items);
+    tv->items = out.items;
+    tv->len = out.len;
+    tv->cap = out.cap;
 }
 
 typedef struct {
@@ -1421,6 +1664,12 @@ static void parse_statement(Parser *p, Stmt ***out, int *count, int *cap) {
         bump(p);
         expect_newline(p);
         s = stmt_new(S_STOP, line);
+    } else if (strcmp(word, "载入") == 0) {
+        bump(p);
+        Expr *value = parse_expression(p);
+        expect_newline(p);
+        s = stmt_new(S_LOAD, line);
+        s->expr = value;
     } else if (strcmp(word, "给出") == 0) {
         bump(p);
         Expr *value = parse_expression(p);
@@ -1432,9 +1681,11 @@ static void parse_statement(Parser *p, Stmt ***out, int *count, int *cap) {
     } else if (is_reserved(word)) {
         fail_at(p->err, line, "“%s”不能作为语句的开头", word);
     } else {
-        fail_at(p->err, line,
-                "未知语句“%s”；应为 说、设、定义、如果、重复、遍历、当、停止 或 给出",
-                word);
+        /* 表达式语句：调用零参数内建（结束帧、关窗）或普通函数。 */
+        Expr *value = parse_expression(p);
+        expect_newline(p);
+        s = stmt_new(S_EXPR, line);
+        s->expr = value;
     }
 
     free(word);
@@ -2082,6 +2333,15 @@ typedef struct {
     Env *globals;
     Buf out;
     int depth;
+    char base_dir[PATH_MAX];
+    char **loaded;
+    int nloaded;
+    int load_depth;
+    uint64_t rand_state;
+    char *run_copy;
+    /* 当前会话的关键字包。interp_run 遇到语言指令时更新它；
+     * 没有指令时用它作为默认包，交互式解释器因此可以跨行保持语言。 */
+    const DuneLangPack *language;
 } Interp;
 
 typedef enum { F_NORMAL, F_RETURN, F_STOP } FlowKind;
@@ -2303,6 +2563,10 @@ static Value *iterable_items(Interp *ip, Value v, int line, int *count) {
 static Value call_builtin(Interp *ip, const char *name, Value *args, int nargs,
                           int line);
 
+#ifdef DUNE_WITH_UI
+static bool ui_builtin_nullary(const char *name);
+#endif
+
 static Value eval_binary(Interp *ip, BinOp op, Expr *left_expr,
                          Expr *right_expr, Env *env, int line) {
     if (op == B_OR) {
@@ -2335,7 +2599,7 @@ static Value eval_binary(Interp *ip, BinOp op, Expr *left_expr,
         case B_ATMOST: {
             int cmp;
             if (left.type == V_NUM && right.type == V_NUM) {
-                if (isnan(left.u.number) || isnan(right.u.number)) {
+                if (!isfinite(left.u.number) || !isfinite(right.u.number)) {
                     fail_at(&ip->err, line, "无法比较非有限数字");
                 }
                 cmp = left.u.number < right.u.number
@@ -2464,6 +2728,15 @@ static Value eval_expr(Interp *ip, Expr *e, Env *env) {
                 value_release(value);
                 return result;
             }
+#ifdef DUNE_WITH_UI
+            if (value.type == V_BUILTIN &&
+                ui_builtin_nullary(value.u.builtin)) {
+                Value result =
+                    call_builtin(ip, value.u.builtin, NULL, 0, line);
+                value_release(value);
+                return result;
+            }
+#endif
             return value;
         }
         case E_CALL: {
@@ -2573,6 +2846,85 @@ static Value eval_expr(Interp *ip, Expr *e, Env *env) {
             return eval_binary(ip, e->op, e->a, e->b, env, line);
     }
     return v_nil();
+}
+
+static Str *read_entire_file(Interp *ip, Str *path, int line,
+                             const char *verb);
+
+/* 载入：把另一个源文件解析后直接在当前环境里执行。
+ * 同一路径只执行一次，避免循环载入。 */
+static Flow load_library(Interp *ip, const char *path, int line, Env *env) {
+    if (ip->load_depth >= 32) {
+        fail_at(&ip->err, line, "“载入”嵌套超过 32 层");
+    }
+    char full[PATH_MAX * 2];
+    if (path[0] == '/' || strcmp(ip->base_dir, ".") == 0) {
+        snprintf(full, sizeof(full), "%s", path);
+    } else {
+        snprintf(full, sizeof(full), "%s/%s", ip->base_dir, path);
+    }
+    char canon[PATH_MAX * 2];
+    if (!realpath(full, canon)) {
+        snprintf(canon, sizeof(canon), "%s", full);
+    }
+    for (int i = 0; i < ip->nloaded; i++) {
+        if (strcmp(ip->loaded[i], canon) == 0) return flow_normal();
+    }
+    Str *p = str_new(canon);
+    Str *text = read_entire_file(ip, p, line, "载入");
+    str_unref(p);
+    ip->loaded = xrealloc(ip->loaded,
+                          (size_t)(ip->nloaded + 1) * sizeof(char *));
+    ip->loaded[ip->nloaded++] = xstrdup(canon);
+
+    char *copy = NULL;
+    size_t use_len = text->len;
+    bool had = false;
+    int dline = 0;
+    const DuneLangPack *pack =
+        detect_language(text->data, text->len, &copy, &use_len, &had, &dline);
+    if (had && !pack) {
+        str_unref(text);
+        free(copy);
+        fail_at(&ip->err, dline, "未知的语言包；可用：中文 / English / Español / "
+                                "Français / Deutsch / 日本語 / Русский");
+    }
+    /* 被载入的文件默认继承当前会话的语言包；如果它自己写了语言指令，
+     * 则只在该文件及其嵌套载入中生效，执行完恢复外层语言。 */
+    const DuneLangPack *saved_language = ip->language;
+    if (had && pack) ip->language = pack;
+    pack = ip->language;
+    const char *src = copy ? copy : text->data;
+    TokVec *tv = lex(src, use_len, &ip->err);
+    localize_tokens(tv, pack);
+    Program prog = parse_program(tv, &ip->err);
+
+    /* 被载入文件里的相对路径（包括嵌套载入与读写文件）以该文件所在目录
+     * 为基准，而不是顶层脚本目录。 */
+    char saved_base[PATH_MAX];
+    snprintf(saved_base, sizeof(saved_base), "%s", ip->base_dir);
+    char file_dir[PATH_MAX * 2];
+    snprintf(file_dir, sizeof(file_dir), "%s", canon);
+    char *slash = strrchr(file_dir, '/');
+    if (slash) {
+        if (slash == file_dir)
+            slash[1] = '\0';
+        else
+            *slash = '\0';
+    } else {
+        snprintf(file_dir, sizeof(file_dir), ".");
+    }
+    snprintf(ip->base_dir, sizeof(ip->base_dir), "%s", file_dir);
+
+    ip->load_depth++;
+    Flow flow = exec_block(ip, prog.body, prog.nbody, env);
+    ip->load_depth--;
+    snprintf(ip->base_dir, sizeof(ip->base_dir), "%s", saved_base);
+    ip->language = saved_language;
+    tokvec_free(tv);
+    free(copy);
+    str_unref(text);
+    return flow;
 }
 
 static Flow exec_statement(Interp *ip, Stmt *s, Env *env) {
@@ -2699,6 +3051,21 @@ static Flow exec_statement(Interp *ip, Stmt *s, Env *env) {
             Value v = eval_expr(ip, s->expr, env);
             return flow_return(v, s->line);
         }
+        case S_LOAD: {
+            Value v = eval_expr(ip, s->expr, env);
+            if (v.type != V_TEXT) {
+                value_release(v);
+                fail_at(&ip->err, s->line, "“载入”需要一个文件路径文本");
+            }
+            Flow flow = load_library(ip, v.u.text->data, s->line, env);
+            value_release(v);
+            return flow;
+        }
+        case S_EXPR: {
+            Value v = eval_expr(ip, s->expr, env);
+            value_release(v);
+            return flow_normal();
+        }
     }
     return flow_normal();
 }
@@ -2721,7 +3088,8 @@ static const char *const BUILTIN_NAMES[] = {
     "列目录", "删除文件", "切分",   "合并",   "替换",     "去空白",
     "包含",   "找",     "开头是", "结尾是", "取子串",   "转小写",
     "转大写", "HTML转义", "URL编码", "URL解码", "JSON编码",
-    "加键",   "合并映射",
+    "加键",   "合并映射", "正弦",   "余弦",   "正切",   "反正切",
+    "幂",     "向下取整", "向上取整", "随机", "随机种子",
 };
 
 static void expect_arity(Interp *ip, const char *name, int nargs,
@@ -2861,9 +3229,21 @@ static void mkdir_parents(const char *path) {
     free(copy);
 }
 
+static const char *resolve_script_path(Interp *ip, const char *path, char *out,
+                                       size_t cap) {
+    if (!path || path[0] == '/' || !ip || strcmp(ip->base_dir, ".") == 0) {
+        snprintf(out, cap, "%s", path ? path : "");
+        return out;
+    }
+    snprintf(out, cap, "%s/%s", ip->base_dir, path);
+    return out;
+}
+
 static Str *read_entire_file(Interp *ip, Str *path, int line,
                              const char *verb) {
-    FILE *f = fopen(path->data, "rb");
+    char full[PATH_MAX * 2];
+    resolve_script_path(ip, path->data, full, sizeof(full));
+    FILE *f = fopen(full, "rb");
     if (!f) {
         fail_at(&ip->err, line, "无法读取“%.*s”：%s", (int)path->len,
                 path->data, strerror(errno));
@@ -2958,6 +3338,44 @@ static Map *map_copy(Map *m) {
     return n;
 }
 
+static const struct {
+    const char *alias;
+    const char *canonical;
+} kCoreEnglish[] = {
+    {"to_text", "文本"},        {"number", "数字"},
+    {"abs", "绝对值"},          {"sqrt", "平方根"},
+    {"round", "四舍五入"},      {"min", "最小"},
+    {"max", "最大"},            {"range", "范围"},
+    {"read_file", "读文件"},    {"write_file", "写文件"},
+    {"append_file", "追加文件"}, {"file_exists", "文件存在"},
+    {"list_dir", "列目录"},     {"delete_file", "删除文件"},
+    {"split", "切分"},          {"join", "合并"},
+    {"replace", "替换"},        {"trim", "去空白"},
+    {"contains", "包含"},       {"find", "找"},
+    {"sin", "正弦"},            {"cos", "余弦"},
+    {"tan", "正切"},            {"atan2", "反正切"},
+    {"pow", "幂"},              {"floor", "向下取整"},
+    {"ceil", "向上取整"},       {"random", "随机"},
+    {"random_seed", "随机种子"},
+    {"starts_with", "开头是"},  {"ends_with", "结尾是"},
+    {"substring", "取子串"},    {"lower", "转小写"},
+    {"upper", "转大写"},        {"url_encode", "URL编码"},
+    {"url_decode", "URL解码"},  {"json_encode", "JSON编码"},
+    {"map_set", "加键"},        {"map_merge", "合并映射"},
+};
+
+static void register_core_english(Env *env) {
+    for (size_t i = 0; i < sizeof(kCoreEnglish) / sizeof(kCoreEnglish[0]);
+         i++) {
+        env_define(env, kCoreEnglish[i].alias,
+                   v_builtin(kCoreEnglish[i].canonical));
+    }
+}
+
+#ifdef DUNE_WITH_UI
+#include "dune-ui-builtins.inc"
+#endif
+
 static Value call_builtin(Interp *ip, const char *name, Value *args, int nargs,
                           int line) {
     if (strcmp(name, "文本") == 0) {
@@ -3028,8 +3446,10 @@ static Value call_builtin(Interp *ip, const char *name, Value *args, int nargs,
         expect_arity(ip, name, nargs, 2, line);
         Str *path = expect_text_arg(ip, name, args, nargs, 0, line);
         Str *text = expect_text_arg(ip, name, args, nargs, 1, line);
-        mkdir_parents(path->data);
-        FILE *f = fopen(path->data, "wb");
+        char full[PATH_MAX * 2];
+        resolve_script_path(ip, path->data, full, sizeof(full));
+        mkdir_parents(full);
+        FILE *f = fopen(full, "wb");
         if (!f) {
             fail_at(&ip->err, line, "无法写入“%.*s”：%s", (int)path->len,
                     path->data, strerror(errno));
@@ -3047,8 +3467,10 @@ static Value call_builtin(Interp *ip, const char *name, Value *args, int nargs,
         expect_arity(ip, name, nargs, 2, line);
         Str *path = expect_text_arg(ip, name, args, nargs, 0, line);
         Str *text = expect_text_arg(ip, name, args, nargs, 1, line);
-        mkdir_parents(path->data);
-        FILE *f = fopen(path->data, "ab");
+        char full[PATH_MAX * 2];
+        resolve_script_path(ip, path->data, full, sizeof(full));
+        mkdir_parents(full);
+        FILE *f = fopen(full, "ab");
         if (!f) {
             fail_at(&ip->err, line, "无法打开“%.*s”：%s", (int)path->len,
                     path->data, strerror(errno));
@@ -3065,16 +3487,20 @@ static Value call_builtin(Interp *ip, const char *name, Value *args, int nargs,
     if (strcmp(name, "文件存在") == 0) {
         expect_arity(ip, name, nargs, 1, line);
         Str *path = expect_text_arg(ip, name, args, nargs, 0, line);
+        char full[PATH_MAX * 2];
+        resolve_script_path(ip, path->data, full, sizeof(full));
         struct stat st;
-        return v_bool(stat(path->data, &st) == 0);
+        return v_bool(stat(full, &st) == 0);
     }
     if (strcmp(name, "列目录") == 0) {
         expect_arity(ip, name, nargs, 1, line);
         Str *path = expect_text_arg(ip, name, args, nargs, 0, line);
+        char full[PATH_MAX * 2];
+        resolve_script_path(ip, path->data, full, sizeof(full));
         char **names = NULL;
         int count = 0;
         int cap = 0;
-        DIR *d = opendir(path->data);
+        DIR *d = opendir(full);
         if (d) {
             struct dirent *ent;
             while ((ent = readdir(d)) != NULL) {
@@ -3102,7 +3528,9 @@ static Value call_builtin(Interp *ip, const char *name, Value *args, int nargs,
     if (strcmp(name, "删除文件") == 0) {
         expect_arity(ip, name, nargs, 1, line);
         Str *path = expect_text_arg(ip, name, args, nargs, 0, line);
-        if (unlink(path->data) == 0) return v_nil();
+        char full[PATH_MAX * 2];
+        resolve_script_path(ip, path->data, full, sizeof(full));
+        if (unlink(full) == 0) return v_nil();
         return v_bool(0);
     }
     if (strcmp(name, "切分") == 0) {
@@ -3375,6 +3803,58 @@ static Value call_builtin(Interp *ip, const char *name, Value *args, int nargs,
                     value_copy(right->pairs[i].value));
         return v_map_take(m);
     }
+    if (strcmp(name, "正弦") == 0 || strcmp(name, "余弦") == 0 ||
+        strcmp(name, "正切") == 0) {
+        expect_arity(ip, name, nargs, 1, line);
+        double n = expect_number(ip, name, args[0], line);
+        if (strcmp(name, "正弦") == 0) return v_num(sin(n));
+        if (strcmp(name, "余弦") == 0) return v_num(cos(n));
+        return v_num(tan(n));
+    }
+    if (strcmp(name, "反正切") == 0) {
+        expect_arity(ip, name, nargs, 2, line);
+        double y = expect_number(ip, name, args[0], line);
+        double x = expect_number(ip, name, args[1], line);
+        return v_num(atan2(y, x));
+    }
+    if (strcmp(name, "幂") == 0) {
+        expect_arity(ip, name, nargs, 2, line);
+        double a = expect_number(ip, name, args[0], line);
+        double b = expect_number(ip, name, args[1], line);
+        return v_num(pow(a, b));
+    }
+    if (strcmp(name, "向下取整") == 0 || strcmp(name, "向上取整") == 0) {
+        expect_arity(ip, name, nargs, 1, line);
+        double n = expect_number(ip, name, args[0], line);
+        return v_num(strcmp(name, "向下取整") == 0 ? floor(n) : ceil(n));
+    }
+    if (strcmp(name, "随机种子") == 0) {
+        expect_arity(ip, name, nargs, 1, line);
+        long long seed = whole_number(ip, name, args[0], line);
+        ip->rand_state = (uint64_t)(seed ? seed : 1);
+        return v_nil();
+    }
+    if (strcmp(name, "随机") == 0) {
+        expect_arity(ip, name, nargs, 1, line);
+        double span = expect_number(ip, name, args[0], line);
+        if (!isfinite(span) || span < 0)
+            fail_at(&ip->err, line, "“随机”需要一个非负的有限上界");
+        uint64_t x = ip->rand_state ? ip->rand_state : 0x9E3779B97F4A7C15ULL;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        ip->rand_state = x;
+        double unit = (double)(x >> 11) / 9007199254740992.0;
+        return v_num(unit * span);
+    }
+#ifdef DUNE_WITH_UI
+    {
+        bool handled = false;
+        Value ui_result =
+            ui_builtin_call(ip, name, args, nargs, line, &handled);
+        if (handled) return ui_result;
+    }
+#endif
     fail_at(&ip->err, line, "“%s”不是内建函数", name);
 }
 
@@ -3387,31 +3867,76 @@ static void interp_init(Interp *ip) {
     buf_init(&ip->out);
     ip->globals = env_new(NULL);
     ip->depth = 0;
+    ip->load_depth = 0;
+    ip->language = &kLangPacks[0];
+    snprintf(ip->base_dir, sizeof(ip->base_dir), ".");
     for (size_t i = 0; i < sizeof(BUILTIN_NAMES) / sizeof(BUILTIN_NAMES[0]);
          i++) {
         env_define(ip->globals, BUILTIN_NAMES[i],
                    v_builtin(BUILTIN_NAMES[i]));
     }
+    register_core_english(ip->globals);
+    env_define(ip->globals, "圆周率", v_num(3.14159265358979323846));
+    env_define(ip->globals, "pi", v_num(3.14159265358979323846));
+#ifdef DUNE_WITH_UI
+    ui_register_builtins(ip->globals);
+#endif
 }
 
 static void interp_free(Interp *ip) {
     env_release(ip->globals);
     buf_free(&ip->out);
+    for (int i = 0; i < ip->nloaded; i++) free(ip->loaded[i]);
+    free(ip->loaded);
+    free(ip->run_copy);
     ip->globals = NULL;
+    ip->loaded = NULL;
+    ip->nloaded = 0;
+    ip->run_copy = NULL;
 }
 
 /* 返回 0 表示成功，-1 表示语言错误（错误信息在 ip->err）。 */
 static int interp_run(Interp *ip, const char *source, size_t source_len) {
     ip->depth = 0;
+    ip->load_depth = 0;
     ip->out.len = 0;
     if (ip->out.data) ip->out.data[0] = '\0';
 
+    char *copy = NULL;
+    size_t use_len = source_len;
+    bool had_directive = false;
+    int directive_line = 0;
+    const DuneLangPack *pack =
+        detect_language(source, source_len, &copy, &use_len, &had_directive,
+                        &directive_line);
+    if (had_directive && !pack) {
+        ip->err.line = directive_line;
+        snprintf(ip->err.msg, sizeof(ip->err.msg),
+                 "未知的语言包；可用：中文 / English / Español / Français / "
+                 "Deutsch / 日本語 / Русский");
+        free(copy);
+        return -1;
+    }
+    if (had_directive && pack) ip->language = pack;
+    if (!ip->language) ip->language = &kLangPacks[0];
+    pack = ip->language;
+    ip->run_copy = copy;
+    const char *src = copy ? copy : source;
+
+    char saved_base[PATH_MAX];
+    snprintf(saved_base, sizeof(saved_base), "%s", ip->base_dir);
     if (setjmp(ip->err.jb) != 0) {
+        /* 错误可能发生在被载入文件的子目录里；恢复顶层基准目录，
+         * 避免交互式会话后续的相对路径漂移到出错文件。 */
+        snprintf(ip->base_dir, sizeof(ip->base_dir), "%s", saved_base);
+        free(ip->run_copy);
+        ip->run_copy = NULL;
         return -1;
     }
 
     ErrCtx *err = &ip->err;
-    TokVec *tv = lex(source, source_len, err);
+    TokVec *tv = lex(src, use_len, err);
+    localize_tokens(tv, pack);
     Program prog = parse_program(tv, err);
     Flow flow = exec_block(ip, prog.body, prog.nbody, ip->globals);
     if (flow.kind == F_RETURN) {
@@ -3420,6 +3945,8 @@ static int interp_run(Interp *ip, const char *source, size_t source_len) {
         fail_at(err, flow.line, "“停止”用在了循环之外");
     }
     tokvec_free(tv);
+    free(ip->run_copy);
+    ip->run_copy = NULL;
     return 0;
 }
 
@@ -3442,15 +3969,22 @@ static Str *read_stdin_all(void) {
     return s;
 }
 
-static int run_source_once(const char *source, size_t len) {
+static int run_source_once_base(const char *source, size_t len,
+                                const char *base_dir) {
     Interp ip;
     interp_init(&ip);
+    if (base_dir && *base_dir)
+        snprintf(ip.base_dir, sizeof(ip.base_dir), "%s", base_dir);
     int code = interp_run(&ip, source, len);
     if (ip.out.len) fwrite(ip.out.data, 1, ip.out.len, stdout);
     fflush(stdout);
     if (code != 0) print_error(&ip.err);
     interp_free(&ip);
     return code == 0 ? 0 : 1;
+}
+
+static int run_source_once(const char *source, size_t len) {
+    return run_source_once_base(source, len, ".");
 }
 
 static int run_file_once(const char *path) {
@@ -3472,7 +4006,94 @@ static int run_file_once(const char *path) {
         return 2;
     }
     fclose(f);
-    int code = run_source_once(b.data ? b.data : "", b.len);
+    char base[PATH_MAX];
+    snprintf(base, sizeof(base), "%s", path);
+    char *slash = strrchr(base, '/');
+    if (slash) {
+        if (slash == base)
+            slash[1] = '\0';
+        else
+            *slash = '\0';
+    } else {
+        snprintf(base, sizeof(base), ".");
+    }
+    int code = run_source_once_base(b.data ? b.data : "", b.len, base);
+    buf_free(&b);
+    return code;
+}
+
+/* ------------------------------------------------------------------ */
+/* 可嵌入 API（dune-ui / dune-browse 使用）                            */
+/* ------------------------------------------------------------------ */
+
+static void set_error_text(char **error_out, const ErrCtx *err) {
+    if (!error_out) return;
+    char buf[4608];
+    if (err->line > 0)
+        snprintf(buf, sizeof(buf), "第 %d 行：%s", err->line, err->msg);
+    else
+        snprintf(buf, sizeof(buf), "%s", err->msg);
+    *error_out = xstrdup(buf);
+}
+
+int dune_embed_source(const char *source, size_t len, const char *base_dir,
+                      char **error_out) {
+    Interp ip;
+    interp_init(&ip);
+    if (base_dir && *base_dir)
+        snprintf(ip.base_dir, sizeof(ip.base_dir), "%s", base_dir);
+    int code = interp_run(&ip, source, len);
+    if (ip.out.len) {
+        fwrite(ip.out.data, 1, ip.out.len, stdout);
+        fflush(stdout);
+    }
+    if (code != 0) set_error_text(error_out, &ip.err);
+    interp_free(&ip);
+    return code;
+}
+
+int dune_embed_file(const char *path, const char *base_dir,
+                    char **error_out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        if (error_out) {
+            char buf[1200];
+            snprintf(buf, sizeof(buf), "无法读取“%s”：%s", path,
+                     strerror(errno));
+            *error_out = xstrdup(buf);
+        }
+        return 2;
+    }
+    Buf b;
+    buf_init(&b);
+    char tmp[8192];
+    size_t n;
+    while ((n = fread(tmp, 1, sizeof(tmp), f)) > 0) buf_add(&b, tmp, n);
+    if (ferror(f)) {
+        fclose(f);
+        buf_free(&b);
+        if (error_out) {
+            char buf[1200];
+            snprintf(buf, sizeof(buf), "无法读取“%s”：%s", path,
+                     strerror(errno));
+            *error_out = xstrdup(buf);
+        }
+        return 2;
+    }
+    fclose(f);
+    char dir[PATH_MAX];
+    if (base_dir && *base_dir) {
+        snprintf(dir, sizeof(dir), "%s", base_dir);
+    } else {
+        snprintf(dir, sizeof(dir), "%s", path);
+        char *slash = strrchr(dir, '/');
+        if (slash)
+            *slash = '\0';
+        else
+            snprintf(dir, sizeof(dir), ".");
+    }
+    int code =
+        dune_embed_source(b.data ? b.data : "", b.len, dir, error_out);
     buf_free(&b);
     return code;
 }
@@ -3482,15 +4103,17 @@ static int run_file_once(const char *path) {
 /* ------------------------------------------------------------------ */
 
 static const char *USAGE =
-    "Dune 1.0（C 实现）— 一门以缩进分块的中文关键字语言\n"
+    "Dune 1.1（C 实现）— 一门以缩进分块的中文关键字语言\n"
     "\n"
     "用法：\n"
-    "  dune                      进入交互式解释器（双击也可）\n"
+    "  dune                      进入终端交互式解释器\n"
     "  dune repl                 强制进入交互式解释器（含管道输入）\n"
     "  dune run <文件.dune>      运行一个 Dune 源文件\n"
     "  dune eval '<源码>'        直接运行源码文本\n"
     "  dune --help               显示本帮助\n"
     "  dune --version            显示版本\n"
+    "\n"
+    "双击运行请打开 解释器/Dune 解释器.app；它不依赖终端。\n"
     "\n"
     "示例：\n"
     "  ./dune run 示例/01-问候.dune\n"
@@ -3502,28 +4125,49 @@ static const char *REPL_HELP =
     "  :帮助            显示这段帮助\n"
     "  :运行 <文件>     运行一个 .dune 文件\n"
     "  :清空            清空当前会话里的变量与函数\n"
+    "  :语言 <名称>     切换关键字包（中文 / English / 日本語 …）\n"
     "  :退出 / :q       离开解释器（Ctrl-D 也可以）\n"
     "\n"
     "输入规则：\n"
     "  · 单行语句直接回车执行。\n"
     "  · 以 定义、如果、重复、遍历、当 开头的块会进入续行模式，\n"
     "    再以一个空行或 :end 结束并执行。\n"
-    "  · 变量与函数在本次会话内跨行保留。\n";
+    "  · 变量、函数与语言包在本次会话内跨行保留。\n"
+    "  · 也可以直接输入 语言 English 切换关键字包。\n";
 
 static void print_usage(void) {
     fputs(USAGE, stdout);
     fflush(stdout);
 }
 
-static bool is_block_start(const char *line) {
+static bool starts_with_word(const char *p, const char *word) {
+    size_t n = strlen(word);
+    if (strncmp(p, word, n) != 0) return false;
+    return p[n] == '\0' || p[n] == ' ' || p[n] == '\t';
+}
+
+/* 块头判断要认识当前语言包里的表面词，例如 English 的 if / define。
+ * 中文规范词始终识别，方便多语言混写。 */
+static bool is_block_start(const char *line, const DuneLangPack *pack) {
     const char *p = line;
     while (*p == ' ' || *p == '\t') p++;
     static const char *const words[] = {"定义", "如果", "重复", "遍历", "当"};
     for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
-        size_t n = strlen(words[i]);
-        if (strncmp(p, words[i], n) == 0 &&
-            (p[n] == '\0' || p[n] == ' ' || p[n] == '\t')) {
-            return true;
+        if (starts_with_word(p, words[i])) return true;
+    }
+    if (pack) {
+        for (int i = 0; i < pack->count; i++) {
+            const char *to = pack->aliases[i].to;
+            for (size_t j = 0; j < sizeof(words) / sizeof(words[0]); j++) {
+                size_t wl = strlen(words[j]);
+                bool maps_to_block = strcmp(to, words[j]) == 0 ||
+                                     (strncmp(to, words[j], wl) == 0 &&
+                                      to[wl] == ' ');
+                if (maps_to_block &&
+                    starts_with_word(p, pack->aliases[i].from)) {
+                    return true;
+                }
+            }
         }
     }
     return false;
@@ -3540,7 +4184,7 @@ static int repl(void) {
     Interp ip;
     interp_init(&ip);
 
-    printf("Dune 1.0（C 实现）— 中文关键字 · 缩进分块\n");
+    printf("Dune 1.1（C 实现）— 中文关键字 · 缩进分块\n");
     printf("单行直接回车执行；块以空行或 :end 结束。输入 :帮助 查看命令。\n\n");
     fflush(stdout);
 
@@ -3589,6 +4233,27 @@ static int repl(void) {
                     fflush(stdout);
                     continue;
                 }
+                if (cstr_has_prefix(p, ":语言 ") || cstr_has_prefix(p, ":language ") ||
+                    cstr_has_prefix(p, ":lang ")) {
+                    const char *name = cstr_has_prefix(p, ":语言 ")    ? p + 8
+                                       : cstr_has_prefix(p, ":language ")
+                                           ? p + 10
+                                           : p + 6;
+                    while (*name == ' ' || *name == '\t') name++;
+                    const DuneLangPack *pk = lang_pack_by_name(name);
+                    if (!pk) {
+                        printf("未知的语言包“%s”；可用：中文 / English / "
+                               "Español / Français / Deutsch / 日本語 / "
+                               "Русский\n",
+                               name);
+                    } else {
+                        ip.language = pk;
+                        printf("语言包已切换为 %s（%s）。\n", pk->name,
+                               pk->code);
+                    }
+                    fflush(stdout);
+                    continue;
+                }
                 if (strcmp(p, ":运行") == 0 || strcmp(p, ":run") == 0) {
                     printf("用法：:运行 <文件.dune>\n");
                     fflush(stdout);
@@ -3610,7 +4275,8 @@ static int repl(void) {
                 continue;
             }
 
-            if (is_block_start(line) || line[0] == ' ' || line[0] == '\t') {
+            if (is_block_start(line, ip.language) || line[0] == ' ' ||
+                line[0] == '\t') {
                 multiline = true;
                 buf_add(&buffer, line, (size_t)n);
                 buf_putc(&buffer, '\n');
@@ -3638,6 +4304,7 @@ static int repl(void) {
     return 0;
 }
 
+#ifndef DUNE_EMBED
 int main(int argc, char **argv) {
     if (argc < 2) {
         if (isatty(fileno(stdin))) return repl();
@@ -3681,7 +4348,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0) {
-        printf("Dune 1.0（C 实现）\n");
+        printf("Dune 1.1（C 实现）\n");
         return 0;
     }
 
@@ -3689,3 +4356,4 @@ int main(int argc, char **argv) {
     print_usage();
     return 2;
 }
+#endif /* DUNE_EMBED */

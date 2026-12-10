@@ -1,0 +1,10 @@
+语言 English
+define greet takes name
+    say "hello, " plus name
+greet takes "Ada"
+let n be 0
+while n less than 3
+    let n be n plus 1
+say n
+if n at least 3 and not false
+    say "done"

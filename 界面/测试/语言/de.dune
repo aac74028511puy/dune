@@ -1,0 +1,6 @@
+sprache Deutsch
+setze x auf 7
+wenn x größer als 5
+    sage "groß"
+sonst
+    sage "klein"

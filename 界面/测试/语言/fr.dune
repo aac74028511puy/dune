@@ -1,0 +1,6 @@
+langue Français
+soit x à 5
+si x plus grand que 3
+    dis "grand"
+sinon
+    dis "petit"

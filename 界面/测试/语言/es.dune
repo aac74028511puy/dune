@@ -1,0 +1,7 @@
+语言 Español
+sea x a 2
+si x mayor que 1
+    di "sí"
+sino
+    di "no"
+di "valor: " más x
