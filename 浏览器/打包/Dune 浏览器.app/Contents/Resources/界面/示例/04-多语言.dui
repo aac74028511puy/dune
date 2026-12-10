@@ -1,0 +1,101 @@
+-- 04 · 多语言：关键字可以换成不同国家的自然语言
+载入 "../库/控件.dune"
+
+设 语 为 "zh"
+设 语言表 为 [["zh", "中文", "Chinese"], ["en", "English", "English"], ["ja", "日本語", "Japanese"], ["es", "Español", "Spanish"], ["fr", "Français", "French"], ["de", "Deutsch", "German"], ["ru", "Русский", "Russian"]]
+
+设 文_zh 为 {"标题": "一种程序，七种写法", "引文": "关键字可以换成不同国家的自然语言，语义完全不变。", "正文": "同一段 Dune 程序，可以用中文、English、日本語、Español、Français、Deutsch 或 Русский 书写。词法层把表面词映射回同一组规范关键字，解析器与求值器完全不知道你写的是哪国语言。", "c1": "设 计数 为 0", "c2": "如果 计数 小于 10", "c3": "    说 \"沙丘\""}
+设 文_en 为 {"标题": "One program, seven spellings", "引文": "Keywords can be written in different natural languages with identical semantics.", "正文": "The same Dune program can be written in Chinese, English, Japanese, Spanish, French, German or Russian. The lexer maps surface words back to one canonical keyword set; the parser and evaluator never see the natural language.", "c1": "let count be 0", "c2": "if count less than 10", "c3": "    say \"dune\""}
+设 文_ja 为 {"标题": "ひとつのプログラム、七つの綴り", "引文": "キーワードは母語で書けます。意味は変わりません。", "正文": "同じ Dune プログラムを中国語・英語・日本語・スペイン語・フランス語・ドイツ語・ロシア語で書けます。字句解析器が表層の単語を共通のキーワードへ戻すので、構文解析器と評価器は自然言語を知りません。", "c1": "変数 カウント は 0", "c2": "もし カウント より小さい 10", "c3": "    言う \"砂丘\""}
+设 文_es 为 {"标题": "Un programa, siete escrituras", "引文": "Las palabras clave pueden escribirse en distintos idiomas naturales con la misma semántica.", "正文": "El mismo programa Dune puede escribirse en chino, inglés, japonés, español, francés, alemán o ruso. El analizador léxico devuelve las palabras superficiales a un conjunto canónico; el analizador sintáctico y el evaluador no conocen el idioma natural.", "c1": "sea cuenta a 0", "c2": "si cuenta menor que 10", "c3": "    di \"duna\""}
+设 文_fr 为 {"标题": "Un programme, sept écritures", "引文": "Les mots-clés peuvent s'écrire dans différentes langues naturelles, avec la même sémantique.", "正文": "Le même programme Dune peut s'écrire en chinois, anglais, japonais, espagnol, français, allemand ou russe. Le lexeur ramène les mots de surface à un ensemble canonique ; l'analyseur et l'évaluateur ignorent la langue naturelle.", "c1": "soit compte à 0", "c2": "si compte plus petit que 10", "c3": "    dis \"dune\""}
+设 文_de 为 {"标题": "Ein Programm, sieben Schreibweisen", "引文": "Schlüsselwörter lassen sich in verschiedenen natürlichen Sprachen schreiben, mit derselben Semantik.", "正文": "Dasselbe Dune-Programm lässt sich auf Chinesisch, Englisch, Japanisch, Spanisch, Französisch, Deutsch oder Russisch schreiben. Der Lexer bildet Oberflächenwörter auf eine kanonische Menge ab; Parser und Auswerter kennen die natürliche Sprache nicht.", "c1": "setze zähler auf 0", "c2": "wenn zähler kleiner als 10", "c3": "    sage \"düne\""}
+设 文_ru 为 {"标题": "Одна программа, семь написаний", "引文": "Ключевые слова можно писать на разных естественных языках с той же семантикой.", "正文": "Одна и та же программа Dune может быть написана на китайском, английском, японском, испанском, французском, немецком или русском. Лексер возвращает поверхностные слова к каноническому набору; синтаксический анализатор и вычислитель не знают естественного языка.", "c1": "пусть счёт будет 0", "c2": "если счёт меньше 10", "c3": "    скажи \"дюна\""}
+设 文案 为 {"zh": 文_zh, "en": 文_en, "ja": 文_ja, "es": 文_es, "fr": 文_fr, "de": 文_de, "ru": 文_ru}
+
+开窗 接收 "多语言 · Dune 界面", 1280, 800
+设 运行 为 真
+当 运行
+    如果 非 开帧
+        停止
+    设 宽 为 画面宽
+    设 高 为 画面高
+
+    清屏 接收 0x0E0F13
+    渐变 接收 0, 0, 宽, 高, 0x14161D, 0x0A0B0F, 真
+    圆 接收 1100, 90, 240, 0x5FB49C, 0.04
+
+    图标 接收 "globe", 80, 62, 22, 0x5FB49C, 1
+    文字 接收 "DUNE UI / 实验 04", 112, 64, 13, 0x5FB49C, 1, 真
+    文字 接收 "多语言", 80, 104, 50, 0xF2EDE2, 1, 真
+    文字 接收 "语言包只改词法层；语法树、求值器、渲染器完全共用。", 82, 174, 18, 0x8A8F9E, 1, 假
+
+    -- 语言选择
+    设 i 为 0
+    重复 7 次 作为 i
+        设 项语 为 项 i 之 语言表
+        设 码 为 项 0 之 项语
+        设 名 为 项 1 之 项语
+        设 bx 为 80 加 i 乘 160
+        设 悬 为 悬停 接收 bx, 206, 150, 44
+        设 激活 为 语 是 码
+        如果 激活
+            圆角 接收 bx, 206, 150, 44, 12, 0xE8C37A, 1
+            文字 接收 名, bx 加 20, 218, 14, 0x17130A, 1, 真
+        否则
+            如果 悬
+                圆角 接收 bx, 206, 150, 44, 12, 0x1B1E27, 1
+            否则
+                圆角 接收 bx, 206, 150, 44, 12, 0x15171E, 1
+            描边 接收 bx, 206, 150, 44, 12, 1, 0x2A2D39, 1
+            文字 接收 名, bx 加 20, 218, 14, 0x9AA0AE, 1, 假
+        如果 点击 接收 bx, 206, 150, 44
+            设 语 为 码
+
+    设 文 为 值 之 语 于 文案
+
+    -- 左侧引文
+    设 引x 为 80
+    设 引y 为 278
+    设 引w 为 740
+    设 引h 为 300
+    卡片 接收 引x, 引y, 引w, 引h, 22
+    文字 接收 "语", 引x 加 引w 减 250, 引y 加 60, 210, 0xE8C37A, 0.035, 真
+    文字 接收 (值 之 "标题" 于 文), 引x 加 38, 引y 加 30, 15, 0xE8C37A, 1, 真
+    段落 接收 (值 之 "引文" 于 文), 引x 加 38, 引y 加 66, 引w 减 76, 24, 35, 0xF2EDE2, 1, 真
+    分隔线 接收 引x 加 38, 引y 加 186, 引w 减 76
+    段落 接收 (值 之 "正文" 于 文), 引x 加 38, 引y 加 210, 引w 减 76, 12, 18, 0x8A8F9E, 1, 假
+
+    -- 右侧说明
+    设 右x 为 840
+    设 右y 为 278
+    设 右w 为 360
+    设 右h 为 300
+    卡片 接收 右x, 右y, 右w, 右h, 22
+    文字 接收 "同一条管线", 右x 加 28, 右y 加 24, 12, 0x6F7484, 1, 真
+    图标 接收 "check", 右x 加 28, 右y 加 56, 18, 0x5FB49C, 1
+    文字 接收 "同一棵语法树", 右x 加 58, 右y 加 56, 14, 0xF2EDE2, 1, 假
+    图标 接收 "check", 右x 加 28, 右y 加 92, 18, 0x5FB49C, 1
+    文字 接收 "同一个求值器", 右x 加 58, 右y 加 92, 14, 0xF2EDE2, 1, 假
+    图标 接收 "check", 右x 加 28, 右y 加 128, 18, 0x5FB49C, 1
+    文字 接收 "同一套绘制指令", 右x 加 58, 右y 加 128, 14, 0xF2EDE2, 1, 假
+    图标 接收 "check", 右x 加 28, 右y 加 164, 18, 0x5FB49C, 1
+    文字 接收 "同一个光栅器", 右x 加 58, 右y 加 164, 14, 0xF2EDE2, 1, 假
+    分隔线 接收 右x 加 28, 右y 加 202, 右w 减 56
+    文字 接收 "当前语言包", 右x 加 28, 右y 加 222, 11, 0x6F7484, 1, 真
+    文字 接收 语, 右x 加 28, 右y 加 242, 26, 0xE8C37A, 1, 真
+    文字 接收 "表面词 → 规范关键字", 右x 加 28, 右y 加 274, 10, 0x545969, 1, 假
+
+    -- 代码卡
+    设 码x 为 80
+    设 码y 为 600
+    设 码w 为 1120
+    设 码h 为 142
+    卡片 接收 码x, 码y, 码w, 码h, 18
+    文字 接收 "同一段程序，当前语言包", 码x 加 24, 码y 加 18, 10, 0x6F7484, 1, 真
+    文字 接收 (值 之 "c1" 于 文), 码x 加 24, 码y 加 42, 14, 0xF2EDE2, 1, 假
+    文字 接收 (值 之 "c2" 于 文), 码x 加 24, 码y 加 68, 14, 0xF2EDE2, 1, 假
+    文字 接收 (值 之 "c3" 于 文), 码x 加 24, 码y 加 94, 14, 0xE8C37A, 1, 假
+    文字 接收 "词法层替换 · 其余不变", 码x 加 码w 减 150, 码y 加 18, 10, 0x545969, 1, 假
+
+    结束帧
