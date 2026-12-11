@@ -1,0 +1,79 @@
+-- 07 · An entire page written with English keywords
+语言 English
+
+let count be 0
+let pulse be 0
+
+open_window takes "English · Dune UI", 1280, 800
+let running be true
+while running
+    if not begin_frame
+        stop
+    let w be frame_width
+    let h be frame_height
+
+    clear takes 0x0E0F13
+    gradient takes 0, 0, w, h, 0x14161D, 0x0A0B0F, true
+    circle takes w minus 80, 100, 210, 0xE8C37A, 0.05
+    arc takes w minus 80, 100, 170, 200, 330, 2, 0xE8C37A, 0.30
+    arc takes w minus 80, 100, 130, 200, 330, 1, 0xE8C37A, 0.16
+
+    icon takes "layers", 80, 68, 22, 0xE8C37A, 1
+    text takes "DUNE UI", 112, 70, 14, 0xE8C37A, 1, true
+    text takes "English keywords · same runtime", 112, 90, 11, 0x6F7484, 1, false
+    text takes "A frontend language you can run.", 80, 124, 46, 0xF2EDE2, 1, true
+    text takes "No markup, no template, no HTML / CSS / JS. Just a program drawn every frame.", 82, 188, 16, 0x8A8F9E, 1, false
+
+    let cardx be 80
+    let cardy be 244
+    shadow takes cardx, cardy, 600, 330, 24, 28, 0x000000, 0.30
+    round_rect takes cardx, cardy, 600, 330, 24, 0x15171E, 1
+    stroke_rect takes cardx, cardy, 600, 330, 24, 1, 0x2A2D39, 1
+
+    text takes "CURRENT COUNT", cardx plus 40, cardy plus 36, 12, 0x6F7484, 1, true
+    text takes (to_text takes count), cardx plus 34, cardy plus 66, 110, 0xE8C37A, 1, true
+    text takes "redrawn from scratch, sixty times a second", cardx plus 44, cardy plus 196, 12, 0x6F7484, 1, false
+
+    let minus_hover be hover takes cardx plus 40, cardy plus 238, 116, 52
+    let plus_hover be hover takes cardx plus 166, cardy plus 238, 116, 52
+    let minus_click be clicked takes cardx plus 40, cardy plus 238, 116, 52
+    let plus_click be clicked takes cardx plus 166, cardy plus 238, 116, 52
+    let reset_click be clicked takes cardx plus 292, cardy plus 238, 142, 52
+
+    let minus_fill be 0x1F222C
+    if minus_hover
+        let minus_fill be 0x2A2E3A
+    let plus_fill be 0xE8C37A
+    if plus_hover
+        let plus_fill be 0xF3D79F
+
+    round_rect takes cardx plus 40, cardy plus 238, 116, 52, 12, minus_fill, 1
+    round_rect takes cardx plus 166, cardy plus 238, 116, 52, 12, plus_fill, 1
+    round_rect takes cardx plus 292, cardy plus 238, 142, 52, 12, 0x1F222C, 1
+    text takes "− 1", cardx plus 78, cardy plus 252, 17, 0xF2EDE2, 1, true
+    text takes "+ 1", cardx plus 210, cardy plus 252, 17, 0x15161B, 1, true
+    text takes "reset", cardx plus 330, cardy plus 254, 14, 0xF2EDE2, 1, false
+
+    if minus_click or key is "left"
+        let count be count minus 1
+        let pulse be 1
+    if plus_click or key is "space"
+        let count be count plus 1
+        let pulse be 1
+    if reset_click or key is "r"
+        let count be 0
+        let pulse be 1
+
+    let px be 720
+    let py be 244
+    shadow takes px, py, 480, 330, 24, 28, 0x000000, 0.30
+    round_rect takes px, py, 480, 330, 24, 0x15171E, 1
+    stroke_rect takes px, py, 480, 330, 24, 1, 0x2A2D39, 1
+    round_rect takes px plus 32, py plus 32, 126, 26, 13, 0xE8C37A, 0.14
+    text takes "SEVEN PACKS", px plus 46, py plus 38, 11, 0xE8C37A, 1, true
+    text takes "Keywords in your language", px plus 32, py plus 78, 24, 0xF2EDE2, 1, true
+    paragraph takes "This page is written with English keywords: let, be, while, if, else, stop, plus, minus, is, not. The lexer maps them to the same canonical tokens the Chinese source uses.", px plus 32, py plus 122, 416, 14, 23, 0x9AA0AE, 1, false
+
+    text takes "DUNE UI · IMMEDIATE MODE", 80, 740, 11, 0x4C5161, 1, false
+    text takes "space +1 · left −1 · r reset", 860, 740, 11, 0x4C5161, 1, false
+    end_frame
