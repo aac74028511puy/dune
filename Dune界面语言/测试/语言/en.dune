@@ -1,0 +1,8 @@
+语言 English
+let total be 0
+repeat 4 times as i
+    let total be total plus i
+say total
+define twice takes n
+    give n multiplied by 2
+say twice takes 21
